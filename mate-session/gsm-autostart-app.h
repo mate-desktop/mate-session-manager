@@ -42,6 +42,8 @@ struct _GsmAutostartAppClass
 };
 
 GsmApp *gsm_autostart_app_new                (const char *desktop_file);
+void    gsm_autostart_app_set_required_component (GsmAutostartApp *app,
+                                                  const char      *component);
 
 #define GSM_AUTOSTART_APP_PHASE_KEY       "X-MATE-Autostart-Phase"
 #define GSM_AUTOSTART_APP_PROVIDES_KEY    "X-MATE-Provides"

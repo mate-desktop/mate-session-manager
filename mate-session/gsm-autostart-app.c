@@ -37,6 +37,7 @@
 
 #include "gsm-autostart-app.h"
 #include "gsm-util.h"
+#include "gsm-wayland-session.h"
 
 #ifdef __GNUC__
 #define UNUSED_VARIABLE __attribute__ ((unused))
@@ -79,6 +80,9 @@ typedef struct {
         int                   launch_type;
         GPid                  pid;
         guint                 child_watch_id;
+
+        char                 *required_component;
+        GsmWaylandComponent  *component;
 
         GDBusConnection      *connection;
         GDBusProxy           *proxy;
@@ -550,6 +554,8 @@ gsm_autostart_app_set_desktop_filename (GsmAutostartApp *app,
         }
 
         priv->desktop_id = g_path_get_basename (desktop_filename);
+        g_free (priv->desktop_filename);
+        priv->desktop_filename = g_strdup (desktop_filename);
 
         error = NULL;
         priv->desktop_file = egg_desktop_file_new (desktop_filename, &error);
@@ -619,6 +625,10 @@ gsm_autostart_app_dispose (GObject *object)
                 g_free (priv->startup_id);
                 priv->startup_id = NULL;
         }
+
+        g_clear_pointer (&priv->component, gsm_wayland_component_free);
+        g_clear_pointer (&priv->required_component, g_free);
+        g_clear_pointer (&priv->desktop_filename, g_free);
 
         if (priv->condition_string) {
                 g_free (priv->condition_string);
@@ -804,6 +814,11 @@ autostart_app_stop_spawn (GsmAutostartApp *app,
 
         priv = gsm_autostart_app_get_instance_private (app);
 
+        if (priv->component != NULL) {
+                gsm_wayland_component_terminate (priv->component, FALSE);
+                return TRUE;
+        }
+
         if (priv->pid < 1) {
                 g_set_error (error,
                              GSM_APP_ERROR,
@@ -861,6 +876,153 @@ gsm_autostart_app_stop (GsmApp  *app,
 }
 
 static gboolean
+release_component (gpointer data)
+{
+        gsm_wayland_component_free (data);
+        return G_SOURCE_REMOVE;
+}
+
+static void
+component_finished (GsmAutostartApp *app)
+{
+        GsmAutostartAppPrivate *priv;
+
+        priv = gsm_autostart_app_get_instance_private (app);
+        priv->pid = -1;
+        if (priv->component != NULL) {
+                g_idle_add (release_component, priv->component);
+                priv->component = NULL;
+        }
+}
+
+static void
+component_started (gpointer    data,
+                   guint       pid,
+                   gboolean    trusted,
+                   const char *reason)
+{
+        GsmAutostartApp *app = data;
+        GsmAutostartAppPrivate *priv;
+
+        priv = gsm_autostart_app_get_instance_private (app);
+        priv->pid = pid;
+        if (trusted) {
+                g_debug ("GsmAutostartApp: the compositor started %s (pid:%u), trusted",
+                         priv->desktop_id, pid);
+        } else {
+                g_debug ("GsmAutostartApp: the compositor started %s (pid:%u): %s",
+                         priv->desktop_id, pid, reason);
+        }
+
+        mate_start_systemd_scope (priv->desktop_id, pid, NULL, NULL, NULL, NULL, NULL);
+}
+
+static void
+component_failed (gpointer    data,
+                  const char *message)
+{
+        GsmAutostartApp *app = data;
+        GsmAutostartAppPrivate *priv;
+
+        priv = gsm_autostart_app_get_instance_private (app);
+        g_warning ("GsmAutostartApp: the compositor could not start %s: %s",
+                   priv->desktop_id, message);
+        component_finished (app);
+        gsm_app_exited (GSM_APP (app));
+}
+
+static void
+component_mapped (gpointer data)
+{
+        gsm_app_registered (GSM_APP (data));
+}
+
+static void
+component_exited (gpointer data,
+                  int      status)
+{
+        GsmAutostartApp *app = data;
+
+        g_debug ("GsmAutostartApp: %s exited with status %d",
+                 gsm_app_peek_id (GSM_APP (app)), status);
+        component_finished (app);
+        gsm_app_exited (GSM_APP (app));
+}
+
+static void
+component_killed (gpointer data,
+                  int      signal)
+{
+        GsmAutostartApp *app = data;
+
+        g_debug ("GsmAutostartApp: %s was killed by signal %d",
+                 gsm_app_peek_id (GSM_APP (app)), signal);
+        component_finished (app);
+        gsm_app_died (GSM_APP (app));
+}
+
+static const GsmWaylandComponentCallbacks component_callbacks = {
+        component_started,
+        component_failed,
+        NULL,
+        component_mapped,
+        component_exited,
+        component_killed,
+};
+
+static gboolean
+autostart_app_start_component (GsmAutostartApp *app,
+                               GError         **error)
+{
+        char            *env[2] = { NULL, NULL };
+        char            *command;
+        char           **argv = NULL;
+        char            *working_directory;
+        GError          *local_error = NULL;
+        GsmAutostartAppPrivate *priv;
+
+        priv = gsm_autostart_app_get_instance_private (app);
+
+        command = egg_desktop_file_parse_exec (priv->desktop_file, NULL, &local_error);
+        if (command == NULL || !g_shell_parse_argv (command, NULL, &argv, &local_error)) {
+                g_set_error (error,
+                             GSM_APP_ERROR,
+                             GSM_APP_ERROR_START,
+                             "Unable to start application: %s",
+                             local_error != NULL ? local_error->message : "no command");
+                g_clear_error (&local_error);
+                g_free (command);
+                return FALSE;
+        }
+
+        env[0] = g_strdup_printf ("DESKTOP_AUTOSTART_ID=%s", gsm_app_peek_startup_id (GSM_APP (app)));
+        working_directory = egg_desktop_file_get_string (priv->desktop_file, "Path", NULL);
+
+        g_debug ("GsmAutostartApp: asking the compositor to start %s: command=%s",
+                 priv->desktop_id, command);
+
+        g_clear_pointer (&priv->component, gsm_wayland_component_free);
+        g_free (priv->startup_id);
+        priv->startup_id = NULL;
+        priv->component = gsm_wayland_session_launch (priv->desktop_id,
+                                                      priv->desktop_filename,
+                                                      argv,
+                                                      env,
+                                                      working_directory,
+                                                      priv->required_component != NULL,
+                                                      &component_callbacks,
+                                                      app);
+        priv->pid = 0;
+
+        g_free (working_directory);
+        g_free (env[0]);
+        g_strfreev (argv);
+        g_free (command);
+
+        return priv->component != NULL;
+}
+
+static gboolean
 autostart_app_start_spawn (GsmAutostartApp *app,
                            GError         **error)
 {
@@ -870,6 +1032,9 @@ autostart_app_start_spawn (GsmAutostartApp *app,
         const char      *startup_id;
         char            *command;
         GsmAutostartAppPrivate *priv;
+
+        if (gsm_wayland_session_available ())
+                return autostart_app_start_component (app, error);
 
         startup_id = gsm_app_peek_startup_id (GSM_APP (app));
         g_assert (startup_id != NULL);
@@ -1252,4 +1417,17 @@ gsm_autostart_app_new (const char *desktop_file)
                             NULL);
 
         return GSM_APP (app);
+}
+
+void
+gsm_autostart_app_set_required_component (GsmAutostartApp *app,
+                                          const char      *component)
+{
+        GsmAutostartAppPrivate *priv;
+
+        g_return_if_fail (GSM_IS_AUTOSTART_APP (app));
+
+        priv = gsm_autostart_app_get_instance_private (app);
+        g_free (priv->required_component);
+        priv->required_component = g_strdup (component);
 }
