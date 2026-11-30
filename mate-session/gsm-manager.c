@@ -54,6 +54,7 @@
 #include "gsm-dbus-client.h"
 
 #include "gsm-autostart-app.h"
+#include "gsm-wayland-session.h"
 
 #include "gsm-util.h"
 #include "mdm.h"
@@ -1888,6 +1889,9 @@ start_phase (GsmManager *manager)
 
         g_debug ("GsmManager: starting phase %s\n",
                  phase_num_to_name (priv->phase));
+
+        if (priv->phase > GSM_MANAGER_PHASE_STARTUP)
+                gsm_wayland_session_set_phase (priv->phase - GSM_MANAGER_PHASE_INITIALIZATION);
 
         /* reset state */
         g_slist_free (priv->pending_apps);
@@ -4684,6 +4688,9 @@ gsm_manager_add_autostart_app (GsmManager *manager,
                 g_warning ("could not read %s", path);
                 return FALSE;
         }
+
+        if (provides != NULL)
+                gsm_autostart_app_set_required_component (GSM_AUTOSTART_APP (app), provides);
 
         g_debug ("GsmManager: read %s", path);
         append_app (manager, app);

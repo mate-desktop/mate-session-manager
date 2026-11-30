@@ -43,6 +43,7 @@
 #include "mdm-log.h"
 
 
+#include "gsm-wayland-session.h"
 #include "gsm-consolekit.h"
 #ifdef HAVE_SYSTEMD
 #include "gsm-systemd.h"
@@ -687,6 +688,35 @@ check_gl (gchar **gl_renderer, GError **error)
 	return g_spawn_check_exit_status (status, error);
 }
 
+static void wayland_action(GsmWaylandAction action, guint mode, gpointer data)
+{
+	GsmManager* manager = data;
+
+	switch (action)
+	{
+		case GSM_WAYLAND_ACTION_LOGOUT:
+			gsm_manager_logout(manager, mode, NULL);
+			break;
+		case GSM_WAYLAND_ACTION_SHUTDOWN_DIALOG:
+			gsm_manager_shutdown(manager, NULL);
+			break;
+		case GSM_WAYLAND_ACTION_SHUTDOWN:
+			gsm_manager_request_shutdown(manager, NULL);
+			break;
+		case GSM_WAYLAND_ACTION_REBOOT:
+			gsm_manager_request_reboot(manager, NULL);
+			break;
+		default:
+			g_debug("main: the compositor asked for action %d, which the session manager does not handle", action);
+			break;
+	}
+}
+
+static void wayland_ending(gpointer data)
+{
+	gsm_manager_logout((GsmManager*) data, GSM_MANAGER_LOGOUT_MODE_FORCE, NULL);
+}
+
 int main(int argc, char** argv)
 {
 	struct sigaction sa;
@@ -868,6 +898,11 @@ int main(int argc, char** argv)
 
 	manager = gsm_manager_new(client_store, failsafe);
 
+	if (gsm_util_session_is_wayland() && gsm_wayland_session_init())
+	{
+		gsm_wayland_session_set_handlers(wayland_action, wayland_ending, manager);
+	}
+
 	signal_handler = mdm_signal_handler_new();
 	mdm_signal_handler_add_fatal(signal_handler);
 	mdm_signal_handler_add(signal_handler, SIGFPE, signal_cb, NULL);
@@ -896,6 +931,8 @@ int main(int argc, char** argv)
 	}
 
 	gtk_main();
+
+	gsm_wayland_session_end_session();
 
 	if (xsmp_server != NULL)
 	{
