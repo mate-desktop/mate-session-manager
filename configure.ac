@@ -244,6 +244,16 @@ WAYLAND_IDLE_NOTIFY_XML="$WAYLAND_PROTOCOLS_DATADIR/staging/ext-idle-notify/ext-
 AC_SUBST(WAYLAND_PROTOCOLS_DATADIR)
 AC_SUBST(WAYLAND_IDLE_NOTIFY_XML)
 
+have_session_protocol=no
+MATE_WAYLAND_PROTOCOLS_DATADIR=`$PKG_CONFIG --variable=pkgdatadir mate-wayland-protocols 2>/dev/null`
+MATE_SESSION_MANAGER_XML="$MATE_WAYLAND_PROTOCOLS_DATADIR/mate-session-manager-v1.xml"
+if test "x$have_wayland" = "xyes" -a -n "$MATE_WAYLAND_PROTOCOLS_DATADIR" -a -f "$MATE_SESSION_MANAGER_XML"; then
+    AC_DEFINE(HAVE_MATE_SESSION_PROTOCOL, 1, [Define if components can be started through the compositor])
+    have_session_protocol=yes
+fi
+AM_CONDITIONAL(HAVE_MATE_SESSION_PROTOCOL, test "x$have_session_protocol" = "xyes")
+AC_SUBST(MATE_SESSION_MANAGER_XML)
+
 dnl ====================================================================
 dnl - DocBook Documentation
 dnl ====================================================================
@@ -436,6 +446,7 @@ echo "
         XSync support:            ${have_xsync}
         XTest support:            ${have_xtest}
         Wayland support:          ${have_wayland}
+        Compositor launches:      ${have_session_protocol}
         Build documentation:      ${enable_docbook_docs}
         Native Language support:  ${USE_NLS}
         Libcanberra support:      ${have_libcanberra}

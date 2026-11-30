@@ -153,22 +153,23 @@ ext-idle-notify-v1-client.c: Makefile
 
 BUILT_SOURCES += $(wayland_idle_protocol_sources)
 
+if HAVE_MATE_SESSION_PROTOCOL
 wayland_session_protocol_sources =	\
 	mate-session-manager-v1-client.c	\
 	mate-session-manager-v1-client.h
 
-mate-session-manager-v1-client.h: $(srcdir)/mate-session-manager-v1.xml
-	$(AM_V_GEN)$(WAYLAND_SCANNER) client-header $< $@
+mate-session-manager-v1-client.h: Makefile
+	$(AM_V_GEN)$(WAYLAND_SCANNER) client-header "$(MATE_SESSION_MANAGER_XML)" $@
 
-mate-session-manager-v1-client.c: $(srcdir)/mate-session-manager-v1.xml
-	$(AM_V_GEN)$(WAYLAND_SCANNER) private-code $< $@
+mate-session-manager-v1-client.c: Makefile
+	$(AM_V_GEN)$(WAYLAND_SCANNER) private-code "$(MATE_SESSION_MANAGER_XML)" $@
 
 BUILT_SOURCES += $(wayland_session_protocol_sources)
+endif
 endif
 
 EXTRA_DIST =						\
 	README						\
-	mate-session-manager-v1.xml			\
 	gsm-marshal.list				\
 	org.gnome.SessionManager.xml			\
 	org.gnome.SessionManager.App.xml		\

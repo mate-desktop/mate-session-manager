@@ -27,7 +27,7 @@
 #include "gsm-util.h"
 #include "gsm-wayland-session.h"
 
-#if defined (HAVE_WAYLAND) && defined (GDK_WINDOWING_WAYLAND)
+#if defined (HAVE_MATE_SESSION_PROTOCOL) && defined (GDK_WINDOWING_WAYLAND)
 #include <gdk/gdkwayland.h>
 #include "mate-session-manager-v1-client.h"
 
