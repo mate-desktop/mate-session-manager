@@ -42,6 +42,9 @@
 #include <glib.h>
 #include <gdk/gdkx.h>
 #include <gdk/gdk.h>
+#if defined (HAVE_WAYLAND) && defined (GDK_WINDOWING_WAYLAND)
+#include <gdk/gdkwayland.h>
+#endif
 
 #include "gs-idle-monitor.h"
 
@@ -62,6 +65,7 @@ struct _GSIdleMonitor {
 #ifdef HAVE_WAYLAND
         /* For use with the ext-idle-notify-v1 protocol */
         struct wl_display           *wl_display;
+        gboolean                     wl_display_owned;
         struct ext_idle_notifier_v1 *wl_notifier;
         struct wl_seat              *wl_seat;
         guint                        wl_source_id;
@@ -132,6 +136,21 @@ gs_idle_monitor_dispose (GObject *object)
         if (monitor->wl_source_id != 0) {
                 g_source_remove (monitor->wl_source_id);
                 monitor->wl_source_id = 0;
+        }
+
+        if (monitor->wl_display != NULL && !monitor->wl_display_owned) {
+                if (monitor->watches != NULL) {
+                        g_hash_table_destroy (monitor->watches);
+                        monitor->watches = NULL;
+                }
+                if (monitor->wl_notifier != NULL)
+                        ext_idle_notifier_v1_destroy (monitor->wl_notifier);
+                if (monitor->wl_seat != NULL)
+                        wl_seat_destroy (monitor->wl_seat);
+                wl_display_flush (monitor->wl_display);
+                monitor->wl_display = NULL;
+                monitor->wl_notifier = NULL;
+                monitor->wl_seat = NULL;
         }
 
         if (monitor->wl_display != NULL) {
@@ -330,12 +349,63 @@ wl_dispatch_source_cb (GIOChannel   *source,
         return G_SOURCE_CONTINUE;
 }
 
+#ifdef GDK_WINDOWING_WAYLAND
+static gboolean
+init_wayland_with_gdk (GSIdleMonitor *monitor,
+                       GdkDisplay    *gdk)
+{
+        struct wl_display     *display;
+        struct wl_display     *wrapper;
+        struct wl_event_queue *queue;
+        struct wl_registry    *registry;
+        gboolean               ok;
+
+        display = gdk_wayland_display_get_wl_display (gdk);
+        queue = wl_display_create_queue (display);
+        wrapper = wl_proxy_create_wrapper (display);
+        wl_proxy_set_queue ((struct wl_proxy *) wrapper, queue);
+        registry = wl_display_get_registry (wrapper);
+        wl_registry_add_listener (registry, &wl_registry_listener, monitor);
+        ok = wl_display_roundtrip_queue (display, queue) >= 0;
+        wl_registry_destroy (registry);
+        wl_proxy_wrapper_destroy (wrapper);
+
+        if (monitor->wl_notifier != NULL)
+                wl_proxy_set_queue ((struct wl_proxy *) monitor->wl_notifier, NULL);
+        if (monitor->wl_seat != NULL)
+                wl_proxy_set_queue ((struct wl_proxy *) monitor->wl_seat, NULL);
+        wl_event_queue_destroy (queue);
+
+        if (!ok || monitor->wl_notifier == NULL) {
+                if (monitor->wl_notifier != NULL)
+                        ext_idle_notifier_v1_destroy (monitor->wl_notifier);
+                if (monitor->wl_seat != NULL)
+                        wl_seat_destroy (monitor->wl_seat);
+                monitor->wl_notifier = NULL;
+                monitor->wl_seat = NULL;
+                return FALSE;
+        }
+
+        monitor->wl_display = display;
+        monitor->wl_display_owned = FALSE;
+        return TRUE;
+}
+#endif
+
 static gboolean
 init_wayland (GSIdleMonitor *monitor)
 {
         struct wl_registry *registry;
         GIOChannel         *channel;
 
+#ifdef GDK_WINDOWING_WAYLAND
+        GdkDisplay *gdk = gdk_display_get_default ();
+
+        if (gdk != NULL && GDK_IS_WAYLAND_DISPLAY (gdk))
+                return init_wayland_with_gdk (monitor, gdk);
+#endif
+
+        monitor->wl_display_owned = TRUE;
         monitor->wl_display = wl_display_connect (NULL);
         if (monitor->wl_display == NULL) {
                 return FALSE;
@@ -388,6 +458,7 @@ _wayland_notification_set (GSIdleMonitor      *monitor,
         ext_idle_notification_v1_add_listener (watch->notification,
                                                &wl_idle_notification_listener,
                                                watch);
+        wl_display_flush (monitor->wl_display);
         return TRUE;
 }
 
